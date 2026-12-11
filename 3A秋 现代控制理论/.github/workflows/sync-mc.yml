@@ -1,0 +1,140 @@
+
+name: Sync Modern Control Materials
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout target repo
+        uses: actions/checkout@v4
+
+      - name: Sync and deduplicate materials
+        run: |
+          set -euo pipefail
+          REPO_ROOT="$GITHUB_WORKSPACE"
+          WORKDIR="/tmp/ustc_mc_sync_tmp"
+          SRC1_REPO="https://github.com/qc-1/Course-Materials.git"
+          SRC2_REPO="https://github.com/duxiaoyang-creator/USTC-Course-Materials.git"
+
+          calc_hash() {
+            sha256sum "$1" | awk '{print $1}'
+          }
+
+          rm -rf "${WORKDIR}"
+          mkdir -p "${WORKDIR}"
+          cd "${WORKDIR}"
+
+          git clone --depth 1 --filter=blob:none --sparse "${SRC1_REPO}" src1
+          git -C src1 sparse-checkout set "现控"
+
+          git clone --depth 1 --filter=blob:none --sparse "${SRC2_REPO}" src2
+          git -C src2 sparse-checkout set "大三上/现代控制理论"
+
+          DEST="${REPO_ROOT}/3A秋 现代控制理论"
+          mkdir -p \
+            "${DEST}/课程ppt/凌强课件" \
+            "${DEST}/课程ppt/王永课件" \
+            "${DEST}/教材与参考书" \
+            "${DEST}/作业题答案/作业补充与错题" \
+            "${DEST}/复习" \
+            "${DEST}/试卷/历年期末试题" \
+            "${DEST}/考研真题"
+
+          HASH_DB="${WORKDIR}/seen_hashes.txt"
+          : > "${HASH_DB}"
+          while IFS= read -r -d '' f; do
+            calc_hash "$f" >> "${HASH_DB}"
+          done < <(find "${DEST}" -type f -print0)
+
+          copy_if_new() {
+            local src_file="$1"
+            local dst_dir="$2"
+            local base_name
+            base_name="$(basename "$src_file")"
+            case "${base_name}" in
+              ._*|~\$*|*.tmp|*"- 副本"*) return 0 ;;
+            esac
+            local h
+            h="$(calc_hash "$src_file")"
+            if grep -qx "${h}" "${HASH_DB}"; then
+              return 0
+            fi
+            mkdir -p "${dst_dir}"
+            local dst_file="${dst_dir}/${base_name}"
+            if [[ -e "${dst_file}" ]]; then
+              local stem="${base_name%.*}"
+              local ext="${base_name##*.}"
+              if [[ "${stem}" == "${ext}" ]]; then
+                dst_file="${dst_dir}/${base_name}_dup"
+              else
+                dst_file="${dst_dir}/${stem}_补充.${ext}"
+              fi
+            fi
+            cp -p "${src_file}" "${dst_file}"
+            echo "${h}" >> "${HASH_DB}"
+          }
+
+          copy_tree() {
+            local src_root="$1"
+            local dst_root="$2"
+            [[ -d "${src_root}" ]] || return 0
+            while IFS= read -r -d '' f; do
+              local rel="${f#${src_root}/}"
+              local rel_dir
+              rel_dir="$(dirname "${rel}")"
+              if [[ "${rel_dir}" == "." ]]; then
+                copy_if_new "$f" "${dst_root}"
+              else
+                copy_if_new "$f" "${dst_root}/${rel_dir}"
+              fi
+            done < <(find "${src_root}" -type f -print0)
+          }
+
+          SRC1_ROOT="${WORKDIR}/src1/现控"
+          copy_tree "${SRC1_ROOT}/凌强课件" "${DEST}/课程ppt/凌强课件"
+          copy_tree "${SRC1_ROOT}/王永课件" "${DEST}/课程ppt/王永课件"
+          copy_tree "${SRC1_ROOT}/教材" "${DEST}/教材与参考书"
+          copy_tree "${SRC1_ROOT}/课本" "${DEST}/教材与参考书"
+          copy_tree "${SRC1_ROOT}/答案" "${DEST}/作业题答案/作业补充与错题"
+          copy_tree "${SRC1_ROOT}/复习" "${DEST}/复习"
+
+          if [[ -d "${SRC1_ROOT}/现控期末试题/额外的考卷/2014考研" ]]; then
+            copy_tree "${SRC1_ROOT}/现控期末试题/额外的考卷/2014考研" "${DEST}/考研真题/2014考研"
+          fi
+          while IFS= read -r -d '' f; do
+            if [[ "$f" == *"/额外的考卷/2014考研/"* ]]; then
+              continue
+            fi
+            rel="${f#${SRC1_ROOT}/现控期末试题/}"
+            rel_dir="$(dirname "${rel}")"
+            if [[ "${rel_dir}" == "." ]]; then
+              copy_if_new "$f" "${DEST}/试卷/历年期末试题"
+            else
+              copy_if_new "$f" "${DEST}/试卷/历年期末试题/${rel_dir}"
+            fi
+          done < <(find "${SRC1_ROOT}/现控期末试题" -type f -print0)
+
+          SRC2_ROOT="${WORKDIR}/src2/大三上/现代控制理论"
+          [[ -f "${SRC2_ROOT}/真题（2000-2024）(1).pdf" ]] && copy_if_new "${SRC2_ROOT}/真题（2000-2024）(1).pdf" "${DEST}/考研真题"
+          [[ -f "${SRC2_ROOT}/线性系统理论习题解答-郑大钟第二版.pdf" ]] && copy_if_new "${SRC2_ROOT}/线性系统理论习题解答-郑大钟第二版.pdf" "${DEST}/教材与参考书"
+          copy_tree "${SRC2_ROOT}/课本课件" "${DEST}/教材与参考书"
+          copy_tree "${SRC2_ROOT}/现控复习" "${DEST}/复习"
+          copy_tree "${SRC2_ROOT}/现代控制的试卷" "${DEST}/试卷/历年期末试题"
+
+          cd "${REPO_ROOT}"
+          git config [invalid URL] "sez0123"
+          git config [invalid URL] "sez0123@users.noreply.github.com"
+          git add "3A秋 现代控制理论"
+          if git diff --cached --quiet; then
+            echo "NO_CHANGES"
+          else
+            git commit -m "chore(现代控制理论): 整理归档 qc-1 与 duxiaoyang-creator 课程资料并去重"
+            git push origin main
+            echo "SYNC_DONE"
+          fi
